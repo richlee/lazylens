@@ -360,7 +360,9 @@ LazyLens:
 - `c`: clear search
 - `r`: refresh configured sources
 - `Enter`: select structure, open pages, or drill into folders
-- `Right` / `Space`: drill into page/folder children or follow selected links
+- `Right`: drill into indexed children; otherwise focus links or follow the selected link
+- `Space`: focus outgoing/incoming links or follow the selected link
+- Parent pages use the parent-page icon (`[P+]` in ASCII mode); folders keep their folder icon
 - `Left` / `Backspace`: go back from a drilled view
 - `?`: About
 - `q`: quit

@@ -689,6 +689,28 @@ class Index:
         ).fetchall()
         return [search_result_from_row(row) for row in rows]
 
+    def parent_item_ids(self, item_ids: Iterable[int]) -> set[int]:
+        """Find displayed items with indexed children, scoped to their source."""
+        ids = sorted(set(item_ids))
+        parents: set[int] = set()
+        for offset in range(0, len(ids), 400):
+            batch = ids[offset:offset + 400]
+            placeholders = ", ".join("?" for _item_id in batch)
+            rows = self.connection.execute(
+                f"""
+                SELECT parent.id FROM items AS parent
+                WHERE parent.id IN ({placeholders})
+                  AND EXISTS (
+                    SELECT 1 FROM items AS child
+                    WHERE child.source_key = parent.source_key
+                      AND child.parent_key = parent.item_key
+                  )
+                """,
+                batch,
+            ).fetchall()
+            parents.update(int(row["id"]) for row in rows)
+        return parents
+
     def children(self, *, source_key: str, parent_key: str) -> list[SearchResult]:
         rows = self.connection.execute(
             """

@@ -153,9 +153,13 @@ def commit_info() -> tuple[str, str]:
     return commit or "unknown", date[:16].replace("T", " ") if date else "unknown"
 
 
-def result_icon(result: SearchResult, icons: IconSet, source_type: str) -> str:
+def result_icon(result: SearchResult, icons: IconSet, source_type: str, *, has_children: bool = False) -> str:
     source_icon = icons.source_for(source_type)
-    type_icon = item_type_icon(result, icons)
+    type_icon = (
+        icons.structure("parent-page")
+        if has_children and result.structure_type == "page" and source_type != "jira"
+        else item_type_icon(result, icons)
+    )
     return " ".join(part for part in [source_icon, type_icon] if part).strip()
 
 
@@ -202,9 +206,9 @@ class CategoryItem(ListItem):
 
 
 class ResultItem(ListItem):
-    def __init__(self, result: SearchResult, icons: IconSet, source_type: str) -> None:
+    def __init__(self, result: SearchResult, icons: IconSet, source_type: str, *, has_children: bool = False) -> None:
         self.result = result
-        icon = result_icon(result, icons, source_type)
+        icon = result_icon(result, icons, source_type, has_children=has_children)
         super().__init__(Label(f"{icon} {result.title}".strip(), markup=False))
 
 
@@ -297,7 +301,7 @@ class LazylensApp(App[None]):
         Binding("c", "clear_search", "Clear Search", show=False),
         Binding("r", "refresh_index", "Refresh", show=False),
         Binding("enter", "open_selected", "Open", show=False, priority=True),
-        Binding("right", "follow_relation", "Follow", show=False),
+        Binding("right", "expand_selected", "Expand", show=False),
         Binding("space", "follow_relation", "Follow", show=False),
         Binding("left", "back", "Back", show=False),
         Binding("backspace", "back", "Back", show=False),
@@ -469,7 +473,7 @@ class LazylensApp(App[None]):
         with Horizontal(id="command-bar"):
             yield Static(
                 Text(
-                    "Commands: Select/Open: Enter | Links: Right/Space | Follow Link: Enter/Right | "
+                    "Commands: Select/Open: Enter | Children: Right | Links: Space | Follow Link: Enter/Right | "
                     "Back: Left/Backspace | Search: / | Clear Search: c | Refresh: r | About: ? | Quit: q"
                 ),
                 id="commands",
@@ -580,13 +584,21 @@ class LazylensApp(App[None]):
         result_list = self.query_one("#results", ListView)
         await result_list.clear()
         if self.results:
-            await result_list.extend([ResultItem(result, self.icons, self.source_type(result)) for result in self.results])
+            await result_list.extend(self.result_items(self.results))
             result_list.index = self.result_index(highlight_item_id)
             await self.update_current_result(self.results[result_list.index or 0])
             return
         await result_list.append(MessageItem(self.empty_results_message()))
         result_list.index = None
         await self.update_current_result(None)
+
+    def result_items(self, results: list[SearchResult]) -> list[ResultItem]:
+        with Index(self.db_path) as index:
+            parent_ids = index.parent_item_ids(result.id for result in results)
+        return [
+            ResultItem(result, self.icons, self.source_type(result), has_children=result.id in parent_ids)
+            for result in results
+        ]
 
     def update_projects_row(self) -> None:
         projects = self.query_one("#projects", Static)
@@ -827,6 +839,13 @@ class LazylensApp(App[None]):
         await self.refresh_results()
         self.query_one("#results", ListView).focus()
 
+    async def action_expand_selected(self) -> None:
+        if self.focused is self.query_one("#results", ListView):
+            result = self.selected_result()
+            if result is not None and await self.drill_into_result(result, notify_empty=False):
+                return
+        await self.action_follow_relation()
+
     async def action_follow_relation(self) -> None:
         focused = self.focused
         if focused is self.query_one("#results", ListView):
@@ -877,14 +896,16 @@ class LazylensApp(App[None]):
             self.history.append(previous)
         await self.show_context_result(result, push_history=False)
 
-    async def drill_into_result(self, result: SearchResult) -> None:
+    async def drill_into_result(self, result: SearchResult, *, notify_empty: bool = True) -> bool:
         with Index(self.db_path) as index:
             children = index.children(source_key=result.source_key, parent_key=result.item_key)
         if not children:
-            self.notify(f"No children under {result.title}", severity="warning")
-            return
+            if notify_empty:
+                self.notify(f"No children under {result.title}", severity="warning")
+            return False
         self.push_result_stack()
         await self.replace_results(children)
+        return True
 
     async def show_children(self, result: SearchResult, *, push_history: bool = True) -> None:
         with Index(self.db_path) as index:
@@ -927,7 +948,7 @@ class LazylensApp(App[None]):
             await self.update_current_result(None)
             result_list.focus()
             return
-        await result_list.extend([ResultItem(result, self.icons, self.source_type(result)) for result in results])
+        await result_list.extend(self.result_items(results))
         result_list.index = self.result_index(highlight_item_id)
         await self.update_current_result(results[result_list.index or 0])
         result_list.focus()

@@ -465,3 +465,28 @@ def test_index_scopes_search_and_relationships_to_project_sources(tmp_path: Path
 
     assert [result.title for result in project_results] == ["HLD"]
     assert [item.title for item in incoming] == ["HLD"]
+
+
+def test_parent_item_ids_distinguishes_sources_and_leaf_items(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    source = SourceConfig(key="confluence", name="Confluence", type="confluence")
+    other = SourceConfig(key="other", name="Other", type="confluence")
+    parent = IndexedItem(
+        source_key="confluence", item_key="parent", title="Workspace",
+        url="https://example.test/pages/parent", path="ARCH/Workspace", content_type="text/html",
+        modified_at="2026-12-18T12:00:00Z", owner="", category="Architecture", container="ARCH", snippet="Workspace",
+    )
+    with Index(tmp_path / "index.sqlite3") as index:
+        index.upsert_source(source)
+        index.upsert_source(other)
+        index.upsert_items([
+            parent,
+            replace(parent, source_key="other"),
+            replace(parent, item_key="child", title="Child", parent_key="parent"),
+        ])
+        items = index.items_by_source("confluence")
+        other_parent = index.items_by_source("other")["parent"]
+        assert index.parent_item_ids([items["parent"].id, items["child"].id, other_parent.id]) == {items["parent"].id}
+        assert index.parent_item_ids([]) == set()
+        assert index.parent_item_ids([items["parent"].id] * 500) == {items["parent"].id}

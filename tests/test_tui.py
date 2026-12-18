@@ -647,7 +647,7 @@ def test_tui_right_drills_into_page_children_when_no_links_exist(tmp_path: Path,
     asyncio.run(run_app())
 
 
-def test_tui_right_from_pages_focuses_outgoing_links_before_children(tmp_path: Path) -> None:
+def test_tui_right_expands_children_and_space_focuses_outgoing_links(tmp_path: Path) -> None:
     db_path = tmp_path / "index.sqlite3"
     source = SourceConfig(key="local", name="Local", type="local", root=tmp_path)
     hld = IndexedItem(
@@ -705,7 +705,18 @@ def test_tui_right_from_pages_focuses_outgoing_links_before_children(tmp_path: P
 
             assert app.focused is results
             assert app.results[0].title == "HLD"
+            label = results.highlighted_child.query_one("Label").render()
+            assert app.icons.parent_page in str(label)
             await pilot.press("right")
+            await pilot.pause()
+            assert [result.title for result in app.results] == ["LLD"]
+            assert app.focused is results
+            assert app.icons.parent_page not in str(results.highlighted_child.query_one("Label").render())
+
+            await pilot.press("left")
+            await pilot.pause()
+            assert app.selected_result().title == "HLD"
+            await pilot.press("space")
             await pilot.pause()
 
             assert app.focused is outgoing
@@ -717,7 +728,7 @@ def test_tui_right_from_pages_focuses_outgoing_links_before_children(tmp_path: P
     asyncio.run(run_app())
 
 
-def test_tui_right_from_pages_focuses_incoming_when_no_outgoing_links(tmp_path: Path) -> None:
+def test_tui_right_expands_children_despite_incoming_links_and_space_focuses_links(tmp_path: Path) -> None:
     db_path = tmp_path / "index.sqlite3"
     source = SourceConfig(key="jira", name="Jira", type="jira")
     epic = IndexedItem(
@@ -766,6 +777,13 @@ def test_tui_right_from_pages_focuses_incoming_when_no_outgoing_links(tmp_path: 
 
             assert app.results[0].title == "LAZY-1 - Epic"
             await pilot.press("right")
+            await pilot.pause()
+            assert [result.title for result in app.results] == ["LAZY-2 - Story"]
+            assert app.focused is results
+            await pilot.press("left")
+            await pilot.pause()
+            assert app.selected_result().title == "LAZY-1 - Epic"
+            await pilot.press("space")
             await pilot.pause()
 
             assert app.focused is incoming

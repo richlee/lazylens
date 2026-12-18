@@ -538,13 +538,18 @@ def fetch_confluence_json(base_url: str, request: dict[str, Any], headers: dict[
     if query:
         url = f"{url}?{query}"
     http_request = Request(url, headers=headers)
-    try:
-        with urlopen(http_request, timeout=30) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        raise ConfluenceError(f"Confluence returned HTTP {exc.code} for {url}. {confluence_http_hint(exc.code)}") from exc
-    except URLError as exc:
-        raise ConfluenceError(f"Confluence request failed for {url}: {exc.reason}") from exc
+    for attempt in range(3):
+        try:
+            with urlopen(http_request, timeout=30) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            raise ConfluenceError(f"Confluence returned HTTP {exc.code} for {url}. {confluence_http_hint(exc.code)}") from exc
+        except (URLError, ConnectionError, TimeoutError) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if isinstance(reason, (ConnectionError, TimeoutError)) and attempt < 2:
+                time.sleep(0.25 * (2**attempt))
+                continue
+            raise ConfluenceError(f"Confluence request failed for {url}: {reason}") from exc
 
 
 def auth_headers(email: str, api_token: str) -> dict[str, str]:

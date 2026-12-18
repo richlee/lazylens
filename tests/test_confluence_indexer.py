@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -13,6 +15,7 @@ from lazylens.indexers.confluence import (
     confluence_direct_children,
     confluence_hierarchy,
     confluence_page_to_item,
+    fetch_confluence_json,
     html_links,
     html_snippet,
     html_to_text,
@@ -527,3 +530,76 @@ def test_direct_children_preserves_failure_after_retries(monkeypatch: pytest.Mon
     with pytest.raises(ConfluenceError, match="children for folder 900: HTTP 404"):
         confluence_direct_children("https://example.test", {}, fetch_json, "900", content_type="folder")
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("failure", [ConnectionResetError(54, "Connection reset by peer"), TimeoutError("timed out")])
+def test_fetch_confluence_json_retries_transient_transport_failures(
+    monkeypatch: pytest.MonkeyPatch, wrapped: bool, failure: OSError,
+) -> None:
+    calls = []
+    delays = []
+
+    def urlopen(request: Any, *, timeout: int) -> BytesIO:
+        calls.append(request.full_url)
+        assert timeout == 30
+        if len(calls) < 3:
+            raise URLError(failure) if wrapped else failure
+        return BytesIO(b'{"id": "300"}')
+
+    monkeypatch.setattr("lazylens.indexers.confluence.urlopen", urlopen)
+    monkeypatch.setattr("lazylens.indexers.confluence.time.sleep", delays.append)
+    result = fetch_confluence_json("https://example.test/wiki", {
+        "path": "/api/v2/pages/300", "params": {"body-format": "storage"},
+    }, {})
+    assert result == {"id": "300"}
+    assert calls == ["https://example.test/wiki/api/v2/pages/300?body-format=storage"] * 3
+    assert delays == [0.25, 0.5]
+
+
+def test_fetch_confluence_json_reports_exhausted_connection_resets(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def urlopen(request: Any, *, timeout: int) -> None:
+        calls.append(request.full_url)
+        raise URLError(ConnectionResetError(54, "Connection reset by peer"))
+
+    monkeypatch.setattr("lazylens.indexers.confluence.urlopen", urlopen)
+    monkeypatch.setattr("lazylens.indexers.confluence.time.sleep", lambda _delay: None)
+    with pytest.raises(ConfluenceError, match="Confluence request failed.*Connection reset by peer"):
+        fetch_confluence_json("https://example.test/wiki", {"path": "/api/v2/pages/300"}, {})
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("failure", [
+    HTTPError("https://example.test", 401, "Unauthorized", {}, None),
+    HTTPError("https://example.test", 404, "Not found", {}, None),
+    URLError("certificate verify failed"),
+])
+def test_fetch_confluence_json_does_not_retry_permanent_failures(
+    monkeypatch: pytest.MonkeyPatch, failure: URLError,
+) -> None:
+    calls = []
+    delays = []
+
+    def urlopen(request: Any, *, timeout: int) -> None:
+        calls.append(request.full_url)
+        raise failure
+
+    monkeypatch.setattr("lazylens.indexers.confluence.urlopen", urlopen)
+    monkeypatch.setattr("lazylens.indexers.confluence.time.sleep", delays.append)
+    with pytest.raises(ConfluenceError):
+        fetch_confluence_json("https://example.test/wiki", {"path": "/api/v2/pages/300"}, {})
+    assert len(calls) == 1
+    assert delays == []
+
+
+def test_fetch_confluence_json_retries_reset_while_reading_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    class ResetResponse(BytesIO):
+        def read(self) -> bytes:
+            raise ConnectionResetError(54, "Connection reset by peer")
+
+    responses = iter([ResetResponse(), BytesIO(b'{"id": "300"}')])
+    monkeypatch.setattr("lazylens.indexers.confluence.urlopen", lambda *_args, **_kwargs: next(responses))
+    monkeypatch.setattr("lazylens.indexers.confluence.time.sleep", lambda _delay: None)
+    assert fetch_confluence_json("https://example.test/wiki", {"path": "/api/v2/pages/300"}, {}) == {"id": "300"}

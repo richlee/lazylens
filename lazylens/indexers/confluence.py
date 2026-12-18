@@ -18,6 +18,16 @@ from lazylens.models import IndexedItem, SearchResult, SourceConfig
 from lazylens.paths import default_confluence_env_path
 
 
+CONTENT_RESOURCES = {
+    "page": "pages",
+    "folder": "folders",
+    "whiteboard": "whiteboards",
+    "database": "databases",
+    "embed": "embeds",
+}
+UNRESOLVED_HIERARCHY = "Unresolved hierarchy"
+
+
 JsonFetcher = Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]]
 
 
@@ -376,7 +386,8 @@ def confluence_structure_nodes(
         if node_id in visited:
             continue
         visited.add(node_id)
-        for child in confluence_direct_children(base_url, headers, fetch_json, node_id):
+        node_type = str(nodes.get(node_id, {}).get("type") or "page")
+        for child in confluence_direct_children(base_url, headers, fetch_json, node_id, content_type=node_type):
             child_id = str(child.get("id", ""))
             if not child_id or child_id in nodes:
                 continue
@@ -394,22 +405,35 @@ def confluence_direct_children(
     headers: dict[str, str],
     fetch_json: JsonFetcher,
     page_id: str,
+    *,
+    content_type: str = "page",
 ) -> list[dict[str, Any]]:
-    error: ConfluenceError | None = None
-    for attempt in range(3):
-        try:
-            payload = fetch_json(
-                base_url,
-                {"path": f"/api/v2/pages/{page_id}/direct-children", "params": {"limit": 250}},
-                headers,
-            )
-            return [child for child in payload.get("results", []) if isinstance(child, dict)]
-        except ConfluenceError as exc:
-            error = exc
-            if attempt < 2:
+    resource = CONTENT_RESOURCES.get(content_type)
+    if resource is None:
+        raise ConfluenceError(f"Unsupported Confluence content type: {content_type}")
+    path = f"/api/v2/{resource}/{page_id}/direct-children"
+    params: dict[str, Any] = {"limit": 250}
+    children: list[dict[str, Any]] = []
+    visited: set[str] = set()
+    while path:
+        if path in visited:
+            raise ConfluenceError(f"Repeated Confluence children pagination URL for {content_type} {page_id}")
+        visited.add(path)
+        for attempt in range(3):
+            try:
+                payload = fetch_json(base_url, {"path": path, "params": params}, headers)
+                break
+            except ConfluenceError as exc:
+                if attempt == 2:
+                    raise ConfluenceError(
+                        f"Unable to retrieve Confluence children for {content_type} {page_id}: {exc}"
+                    ) from exc
                 time.sleep(0.25 * (2**attempt))
-    assert error is not None
-    raise ConfluenceError(f"Unable to retrieve Confluence children for page {page_id}: {error}") from error
+        children.extend(child for child in payload.get("results", []) if isinstance(child, dict))
+        links = payload.get("_links", {})
+        path = str(links.get("next") or "") if isinstance(links, dict) else ""
+        params = {}
+    return children
 
 
 def confluence_hierarchy(
@@ -423,8 +447,8 @@ def confluence_hierarchy(
         node_id = str(node.get("id", ""))
         top = top_level_node(node, node_by_id, homepage_id)
         hierarchy[node_id] = {
-            "top_id": str(top.get("id", "")) if top else node_id,
-            "top_title": str(top.get("title", "")) if top else str(node.get("title", "")),
+            "top_id": str(top.get("id", "")) if top else "",
+            "top_title": str(top.get("title", "")) if top else UNRESOLVED_HIERARCHY,
         }
     return hierarchy
 
@@ -439,19 +463,18 @@ def confluence_ancestor_hierarchy(
     structure_nodes: dict[str, dict[str, Any]],
     hierarchy: dict[str, dict[str, str]],
 ) -> None:
-    """Resolve page roots when Confluence exposes an inaccessible parentId.
+    """Recover roots for pages whose local ancestor chain is incomplete.
 
-    Confluence can return a page whose ``parentId`` is no longer readable via
-    ``/pages/{id}``, while its ``/ancestors`` endpoint still carries the path
-    back to the space homepage.  Without this fallback each such page becomes
-    its own Structure category.
+    The ancestors endpoint can reveal the root even when a parent or higher
+    ancestor is absent from the child walk. Unreadable or incomplete paths
+    retain the explicit unresolved category rather than becoming false roots.
     """
     if not homepage_id:
         return
     for page in pages:
         page_id = str(page.get("id", ""))
         parent_id = str(page.get("parentId") or "")
-        if not page_id or not parent_id or parent_id in structure_nodes:
+        if not page_id or not parent_id or hierarchy.get(page_id, {}).get("top_id"):
             continue
         try:
             payload = fetch_json(
@@ -471,6 +494,19 @@ def confluence_ancestor_hierarchy(
             continue
         root = structure_nodes.get(root_id)
         root_title = str(root.get("title", "")) if root else ""
+        if not root_title:
+            ancestor = next(
+                ancestor for ancestor in ancestors
+                if isinstance(ancestor, dict) and str(ancestor.get("id", "")) == root_id
+            )
+            resource = CONTENT_RESOURCES.get(str(ancestor.get("type") or "page"))
+            if resource is None:
+                continue
+            try:
+                root = fetch_json(base_url, {"path": f"/api/v2/{resource}/{root_id}"}, headers)
+            except ConfluenceError:
+                continue
+            root_title = str(root.get("title") or "")
         if root_title:
             hierarchy[page_id] = {"top_id": root_id, "top_title": root_title}
 
@@ -485,10 +521,10 @@ def top_level_node(
     while current:
         current_id = str(current.get("id", ""))
         parent_id = str(current.get("parentId") or "")
-        if not parent_id or parent_id == homepage_id or parent_id not in node_by_id:
+        if not parent_id or parent_id == homepage_id:
             return current
-        if current_id in seen:
-            return current
+        if parent_id not in node_by_id or current_id in seen:
+            return None
         seen.add(current_id)
         current = node_by_id[parent_id]
     return None

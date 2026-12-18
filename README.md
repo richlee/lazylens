@@ -247,6 +247,14 @@ project with `1`-`9` shows the whole project: `All` means all project sources,
 Structure includes Confluence/local document categories plus Jira roots, Epics,
 and Unparented entries, and relationship navigation can cross source boundaries.
 
+Confluence Structure entries group pages beneath their top-level page or folder.
+Refresh follows folders and other content types using their own children
+endpoints, including paginated child lists. If an ancestor is missing from the
+local hierarchy, LazyLens tries the page's ancestors API to recover its root.
+Pages whose roots remain unavailable appear under `Unresolved hierarchy`.
+A refresh recalculates these groups even when the page's own timestamp has not
+changed.
+
 Selecting a source with `a`, `b`, `d`, etc. switches to source mode: `All` means
 that source only, Structure is limited to that source, and Pages resets to that
 source's overview. Selecting the project again returns to the full project view.

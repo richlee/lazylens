@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from lazylens.db import Index
+from lazylens.indexing import refresh_source
 from lazylens.indexers.confluence import (
     ConfluenceError,
     confluence_base_url,
     confluence_direct_children,
+    confluence_hierarchy,
+    confluence_page_to_item,
     html_links,
     html_snippet,
     html_to_text,
@@ -192,7 +197,7 @@ def test_iter_confluence_items_uses_homepage_child_walk_for_missing_folder_ances
             }
         if request["path"] == "/api/v2/pages/100/direct-children":
             return {"results": [{"id": "900", "title": "Architecture Root", "type": "folder", "parentId": "100"}]}
-        if request["path"] == "/api/v2/pages/900/direct-children":
+        if request["path"] == "/api/v2/folders/900/direct-children":
             return {"results": [{"id": "901", "title": "Decisions", "type": "folder", "parentId": "900"}]}
         if request["path"].endswith("/direct-children"):
             return {"results": []}
@@ -393,3 +398,132 @@ def test_html_snippet_selects_useful_paragraph() -> None:
 def test_confluence_base_url_accepts_site_root_or_wiki_url() -> None:
     assert confluence_base_url("https://example.atlassian.net") == "https://example.atlassian.net/wiki"
     assert confluence_base_url("https://example.atlassian.net/wiki") == "https://example.atlassian.net/wiki"
+
+
+@pytest.mark.parametrize("content_type,resource", [
+    ("page", "pages"),
+    ("folder", "folders"),
+    ("whiteboard", "whiteboards"),
+    ("database", "databases"),
+    ("embed", "embeds"),
+])
+def test_direct_children_uses_content_type_and_follows_pagination(content_type: str, resource: str) -> None:
+    calls = []
+    path = f"/api/v2/{resource}/100/direct-children"
+    next_path = f"/wiki{path}?cursor=next"
+
+    def fetch_json(_base_url: str, request: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        calls.append(request)
+        if request["path"] == path:
+            assert request["params"] == {"limit": 250}
+            return {"results": [{"id": "200"}], "_links": {"next": next_path}}
+        assert request == {"path": next_path, "params": {}}
+        return {"results": [{"id": "300"}]}
+
+    assert confluence_direct_children("https://example.test/wiki", {}, fetch_json, "100", content_type=content_type) == [
+        {"id": "200"}, {"id": "300"},
+    ]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("ancestor_result", ["known-root", "missing-root", "unavailable", "missing-homepage", "unreadable-root"])
+def test_refresh_repairs_nested_categories_or_groups_unresolved_pages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ancestor_result: str,
+) -> None:
+    source = SourceConfig(key="work", name="Work", type="confluence", settings={
+        "space_keys": ["ARCH"], "base_url": "https://example.test/wiki", "email": "test@example.test",
+    })
+    monkeypatch.setenv("CONFLUENCE_API_TOKEN", "secret")
+    space = {"id": "123", "key": "ARCH", "name": "Architecture", "homepageId": "100"}
+    page = {
+        "id": "300", "title": "AWG meeting", "parentId": "900", "type": "page",
+        "body": {"storage": {"value": "<p>Meeting notes</p>"}},
+        "version": {"createdAt": "2026-07-16T12:00:00.000Z"},
+    }
+    calls = []
+
+    def fetch_json(_base_url: str, request: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        path = request["path"]
+        calls.append(path)
+        if path == "/api/v2/spaces":
+            return {"results": [space]}
+        if path == "/api/v2/pages":
+            return {"results": [page]}
+        if path == "/api/v2/pages/100/direct-children":
+            nodes = [{"id": "900", "type": "folder", "title": "October", "parentId": "999"}]
+            if ancestor_result == "known-root":
+                nodes.append({"id": "200", "type": "folder", "title": "Architecture", "parentId": "100"})
+            return {"results": nodes}
+        if path.endswith("/direct-children"):
+            assert "/pages/900/" not in path
+            return {"results": []}
+        if path == "/api/v2/pages/300/ancestors":
+            if ancestor_result == "unavailable":
+                raise ConfluenceError("Forbidden")
+            ancestors = [{"id": "200", "type": "folder"}, {"id": "999", "type": "folder"}, {"id": "900", "type": "folder"}]
+            if ancestor_result != "missing-homepage":
+                ancestors.insert(0, {"id": "100", "type": "page"})
+            return {"results": ancestors}
+        if path == "/api/v2/folders/200":
+            if ancestor_result == "unreadable-root":
+                raise ConfluenceError("Not found")
+            return {"id": "200", "title": "Architecture", "type": "folder"}
+        raise AssertionError(request)
+
+    monkeypatch.setattr("lazylens.indexers.confluence.fetch_confluence_json", fetch_json)
+    with Index(tmp_path / "index.sqlite3") as index:
+        index.upsert_source(source)
+        # Reproduce an old row whose source timestamp is unchanged but category is wrong.
+        old = confluence_page_to_item(source, "https://example.test/wiki", page, space, {
+            "300": {"top_title": "AWG meeting"},
+        })
+        index.upsert_items([old])
+        report = refresh_source(index, source)
+        stored = index.items_by_source("work")["300"]
+        expected = "Architecture" if ancestor_result in {"known-root", "missing-root"} else "Unresolved hierarchy"
+        assert stored.category == expected
+        assert stored.parent_key == "900"
+        assert stored.snippet == "Meeting notes"
+        assert stored.modified_at == old.modified_at
+        categories = index.categories(source_key="work")
+        assert [category.name for category in categories] == [expected]
+        assert categories[0].count == 1
+        assert report.changed >= 1
+        assert report.removed == 0
+        assert index.search("Meeting", source_key="work")[0].item_key == "300"
+    assert ("/api/v2/folders/200" in calls) == (ancestor_result in {"missing-root", "unreadable-root"})
+
+
+def test_hierarchy_does_not_promote_pages_with_missing_or_cyclic_ancestors() -> None:
+    pages = [
+        {"id": "1", "title": "Orphan", "parentId": "missing"},
+        {"id": "2", "title": "Nested orphan", "parentId": "1"},
+        {"id": "3", "title": "Cycle A", "parentId": "4"},
+        {"id": "4", "title": "Cycle B", "parentId": "3"},
+        {"id": "5", "title": "Root", "parentId": "home"},
+    ]
+    hierarchy = confluence_hierarchy(pages, "home")
+    for key in ("1", "2", "3", "4"):
+        assert hierarchy[key] == {"top_id": "", "top_title": "Unresolved hierarchy"}
+    assert hierarchy["5"] == {"top_id": "5", "top_title": "Root"}
+
+
+def test_direct_children_rejects_repeated_pagination_url() -> None:
+    def fetch_json(_base_url: str, request: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        return {"results": [], "_links": {"next": request["path"]}}
+
+    with pytest.raises(ConfluenceError, match="Repeated Confluence children pagination"):
+        confluence_direct_children("https://example.test", {}, fetch_json, "100")
+
+
+def test_direct_children_preserves_failure_after_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def fetch_json(_base_url: str, request: dict[str, Any], _headers: dict[str, str]) -> dict[str, Any]:
+        calls.append(request)
+        raise ConfluenceError("HTTP 404")
+
+    monkeypatch.setattr("lazylens.indexers.confluence.time.sleep", lambda _delay: None)
+    with pytest.raises(ConfluenceError, match="children for folder 900: HTTP 404"):
+        confluence_direct_children("https://example.test", {}, fetch_json, "900", content_type="folder")
+    assert len(calls) == 3

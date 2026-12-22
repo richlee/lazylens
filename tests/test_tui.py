@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from textual.widgets import Input, ListView, Static
 
 import lazylens.tui as tui
@@ -633,7 +635,11 @@ def test_tui_right_drills_into_page_children_when_no_links_exist(tmp_path: Path,
 
             await pilot.press("enter")
             await pilot.pause()
-            assert opened == ["file:///research.md"]
+            assert opened == []
+            assert [result.title for result in app.results] == ["Field Notes"]
+
+            await pilot.press("left")
+            await pilot.pause()
             assert [result.title for result in app.results] == ["Research Sandbox"]
 
             await pilot.press("right")
@@ -644,12 +650,22 @@ def test_tui_right_drills_into_page_children_when_no_links_exist(tmp_path: Path,
             await pilot.pause()
             assert [result.title for result in app.results] == ["SharePoint Field Note"]
 
+            await pilot.press("enter")
+            await pilot.pause()
+            assert opened == ["file:///note.md"]
+
     asyncio.run(run_app())
 
 
-def test_tui_right_expands_children_and_space_focuses_outgoing_links(tmp_path: Path) -> None:
+@pytest.mark.parametrize("expand_key", ["enter", "right"])
+@pytest.mark.parametrize("source_type", ["local", "confluence"])
+def test_tui_parent_page_expands_children_and_space_focuses_outgoing_links(
+    tmp_path: Path, monkeypatch, expand_key: str, source_type: str
+) -> None:
     db_path = tmp_path / "index.sqlite3"
-    source = SourceConfig(key="local", name="Local", type="local", root=tmp_path)
+    source = SourceConfig(key="local", name="Documents", type=source_type, root=tmp_path)
+    opened: list[str] = []
+    monkeypatch.setattr(tui, "open_url", opened.append)
     hld = IndexedItem(
         source_key="local",
         item_key="hld.md",
@@ -707,9 +723,10 @@ def test_tui_right_expands_children_and_space_focuses_outgoing_links(tmp_path: P
             assert app.results[0].title == "HLD"
             label = results.highlighted_child.query_one("Label").render()
             assert app.icons.parent_page in str(label)
-            await pilot.press("right")
+            await pilot.press(expand_key)
             await pilot.pause()
             assert [result.title for result in app.results] == ["LLD"]
+            assert opened == []
             assert app.focused is results
             assert app.icons.parent_page not in str(results.highlighted_child.query_one("Label").render())
 
@@ -728,8 +745,10 @@ def test_tui_right_expands_children_and_space_focuses_outgoing_links(tmp_path: P
     asyncio.run(run_app())
 
 
-def test_tui_right_expands_children_despite_incoming_links_and_space_focuses_links(tmp_path: Path) -> None:
+def test_tui_right_expands_children_despite_incoming_links_and_space_focuses_links(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "index.sqlite3"
+    opened: list[str] = []
+    monkeypatch.setattr(tui, "open_url", opened.append)
     source = SourceConfig(key="jira", name="Jira", type="jira")
     epic = IndexedItem(
         source_key="jira",
@@ -776,6 +795,10 @@ def test_tui_right_expands_children_despite_incoming_links_and_space_focuses_lin
             await pilot.pause()
 
             assert app.results[0].title == "LAZY-1 - Epic"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert opened == [epic.url]
+            assert app.selected_result().title == "LAZY-1 - Epic"
             await pilot.press("right")
             await pilot.pause()
             assert [result.title for result in app.results] == ["LAZY-2 - Story"]

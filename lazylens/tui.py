@@ -766,6 +766,8 @@ class LazylensApp(App[None]):
         if result.structure_type != "page":
             await self.drill_into_result(result)
             return
+        if self.source_type(result) != "jira" and await self.drill_into_result(result, notify_empty=False):
+            return
         if open_url(result.url):
             self.notify(f"Opened {result.title}")
             return

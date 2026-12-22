@@ -359,7 +359,7 @@ LazyLens:
 - `/`: focus search
 - `c`: clear search
 - `r`: refresh configured sources
-- `Enter`: select structure, open pages, or drill into folders
+- `Enter`: select structure, drill into folders and parent pages, or open leaf pages and Jira issues
 - `Right`: drill into indexed children; otherwise focus links or follow the selected link
 - `Space`: focus outgoing/incoming links or follow the selected link
 - Parent pages use the parent-page icon (`[P+]` in ASCII mode); folders keep their folder icon

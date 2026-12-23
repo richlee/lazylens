@@ -16,6 +16,9 @@ SharePoint is planned next.
 
 ## Screenshot
 
+Earlier layout, before the separate Projects/Sources rows and current keyboard
+navigation. See [TUI Keys](#tui-keys) for current behaviour.
+
 ![lazylens TUI showing sources, structure, page navigation, outgoing links, and incoming links](https://raw.githubusercontent.com/richlee/lazylens/main/docs/assets/lazylens-tui.jpg)
 
 ## Features
@@ -41,7 +44,18 @@ pipx install lazylens
 lazylens --help
 ```
 
-From a checkout:
+Upgrade an existing pipx installation:
+
+```sh
+pipx upgrade lazylens
+```
+
+Restart the TUI after upgrading. If a newly published version is not picked up,
+retry with `pipx upgrade lazylens --pip-args=--no-cache-dir`.
+The pipx installation is separate from a development checkout; editing the
+checkout does not update the global `lazylens` command.
+
+From a checkout (Python 3.11 or newer):
 
 ```sh
 git clone https://github.com/richlee/lazylens.git
@@ -51,7 +65,7 @@ python3 -m venv .venv
 .venv/bin/lazylens --help
 ```
 
-On Windows PowerShell:
+From a checkout on Windows PowerShell:
 
 ```powershell
 git clone https://github.com/richlee/lazylens.git
@@ -88,6 +102,10 @@ lazylens index
 lazylens
 ```
 
+The application does not load `atlassian.env` automatically. Export credentials
+in each launching shell before indexing or using TUI refresh. Browsing an
+existing index does not require credentials.
+
 Inside the TUI, projects and sources are selected separately. A project selection
 shows the combined project structure: `All`, Confluence/local document
 structure, Jira roots, Jira Epics, and Unparented Jira tickets. A source
@@ -107,12 +125,24 @@ If your config has explicit `[projects]`, `lazylens demo` also adds a small
 
 Useful commands:
 
+| Command | Action |
+|---|---|
+| `lazylens` / `lazylens tui` | Browse the local index |
+| `lazylens doctor` | Check configuration, exported credentials and local index state; does not test remote connectivity |
+| `lazylens index` | Refresh all configured sources |
+| `lazylens index personal-confluence` | Refresh one named source |
+| `lazylens search "architecture decision" --limit 20` | Search across the local index |
+| `lazylens --help` / `lazylens init --help` | Show commands and setup options |
+
+Global options go before the subcommand, for example:
+
 ```sh
-lazylens doctor
-lazylens index
-lazylens search architecture
-lazylens
+lazylens --config ./config.toml --db ./index.sqlite3 search architecture
 ```
+
+Search matches words by prefix in titles, snippets, categories and paths; it is
+not a full-document search or a raw FTS query interface. The TUI shows up to 200
+results per search or overview; the CLI defaults to 20 and accepts `--limit`.
 
 ## Atlassian Setup
 
@@ -193,6 +223,17 @@ lazylens init --root ~/Documents/notes --name Notes --key notes
 lazylens index notes
 ```
 
+Local `init` creates a new config and refuses to overwrite an existing one.
+To add local folders to an existing config, add another `[sources]` entry
+manually. If explicit `[projects]` are configured, include the source key in the
+relevant project's `sources` list. Without explicit projects, all sources appear
+in an `All Sources` project.
+
+Local files are grouped by their first folder below the source root; the local
+adapter does not currently create nested folder rows or extract Markdown links.
+Supported text formats get a title and snippet; PDF, Office and other binary
+files get file metadata without extracted text.
+
 ## Configuration
 
 Default config path:
@@ -204,6 +245,14 @@ Default database path:
 
 - macOS/Linux: `~/.local/share/lazylens/index.sqlite3`
 - Windows: `%LOCALAPPDATA%\lazylens\index.sqlite3`
+
+On macOS/Linux, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` override the base folders.
+`LAZYLENS_CONFIG` overrides the default config file; `LAZYLENS_DB` overrides the
+default database when no `database` is set in TOML. Explicit `--config` and `--db`
+options take precedence for indexing, search and the TUI; `doctor` currently
+reports the configured database and ignores `--db`. `LAZYLENS_CONFLUENCE_ENV`
+changes the env-file path used
+by the setup commands; it still needs to be loaded into the launching shell.
 
 Example:
 
@@ -226,6 +275,7 @@ email = "you@example.com"
 space_keys = ["ARCH"]
 page_limit = 100
 max_pages = 5
+structure_node_limit = 2000
 
 [sources."personal-jira"]
 name = "Personal Jira"
@@ -262,7 +312,9 @@ source's overview. Selecting the project again returns to the full project view.
 For Confluence, `space_keys` is usually the friendliest scope to configure. You
 can also configure `space_ids` if you already know them. `page_limit` controls
 API page size, and `max_pages` limits how many API result pages are fetched per
-space.
+space. `structure_node_limit` separately bounds hierarchy discovery (default
+2,000 nodes); increase it for larger spaces where folder discovery is incomplete.
+It does not increase the page-body scan limit.
 
 For Jira, `project_keys` is the simplest scope. You can set `jql` instead when
 you want to index a board, issue type, component, label, or other controlled
@@ -311,6 +363,34 @@ export CLIENT_B_JIRA_TOKEN="..."
 lazylens index
 ```
 
+## Refresh and Scan Limits
+
+Each refresh starts at the beginning of the configured scope. It compares
+modified times and relevant metadata with the local index, skips unchanged
+items, and updates changed items. It does not resume a saved cursor or request
+only items changed since the last run.
+
+- Confluence: `page_limit` defaults to 100 and `max_pages` to 5 per space.
+- Jira: `issue_limit` defaults to 100. Generated configs set `max_pages = 5`;
+  if omitted in a hand-written config, the Jira adapter defaults to 10.
+- For example, `max_pages = 100` with a page/issue size of 100 permits a scan of
+  up to 10,000 pages per Confluence space or 10,000 issues per Jira source,
+  subject to the API's returned page size.
+
+Repeating a capped refresh does not advance to later pages. Increase the limits
+in `config.toml` when the configured scope is larger than the scan.
+Missing items are removed only after a complete page/issue scan; capped scans
+report `prune skipped` and retain older indexed items. Existing totals can
+therefore exceed the current scan cap. Confluence's hierarchy-discovery limit
+is separate from page-scan completion.
+
+TUI `r` refreshes all configured sources, regardless of the selected project or
+source. Use `lazylens index SOURCE_KEY` for a single-source refresh. The CLI
+reports individual source failures; the TUI gives an aggregate skipped-source
+count. Refresh currently runs synchronously and can pause interaction.
+Confluence retries transient connection/timeouts up to three attempts; there is
+no general HTTP rate-limit/server-error retry policy.
+
 ## Corporate Network TLS
 
 Some corporate networks inspect HTTPS traffic and re-sign certificates with an
@@ -354,18 +434,48 @@ LazyLens:
 
 ## TUI Keys
 
-- `1`-`9`: select project
-- `a`, `b`, `d`...: select source within the current project
-- `/`: focus search
-- `c`: clear search
-- `r`: refresh configured sources
-- `Enter`: select structure, drill into folders and parent pages, or open leaf pages and Jira issues
-- `Right`: drill into indexed children; otherwise focus links or follow the selected link
-- `Space`: focus outgoing/incoming links or follow the selected link
-- Parent pages use the parent-page icon (`[P+]` in ASCII mode); folders keep their folder icon
-- `Left` / `Backspace`: go back from a drilled view
-- `?`: About
-- `q`: quit
+The app starts with Pages focused. Projects and Sources are shortcut rows;
+Preview updates with the highlighted page and does not take keyboard focus.
+
+| Key | Action |
+|---|---|
+| `Tab` | Cycle focus: Search → Structure → Pages → Outgoing → Incoming → Search |
+| `Shift+Tab` | Cycle focus in reverse |
+| `Up` / `Down` | Highlight the previous/next row in the focused list |
+| `/` | Focus Search from a list |
+| `1`–`9` | Select the numbered project |
+| `a`, `b`, `d`, `e`, `f`, `g`, `h`, `i`, `j` | Select the labelled source in the current project |
+| `c` | Clear the query and return focus to Pages |
+| `r` | Refresh all configured sources |
+| `?` | About; any key closes it |
+| `q` | Quit |
+
+While Search is focused, typing edits the query and normal text-editing keys
+apply. Press `Enter` to apply the query and focus Pages. Search does not update
+as you type. Project/source switches retain the current query. There is no
+explicit Escape action to leave Search; use Tab or Enter.
+
+| Focus | Key | Action |
+|---|---|---|
+| Structure | `Enter` | Apply the highlighted category or show its children, then focus Pages |
+| Pages | `Enter` | Expand folders and non-Jira parent pages; open leaf pages and Jira issues externally |
+| Pages | `Right` | Expand indexed children first; otherwise focus outgoing links, then incoming links |
+| Pages | `Space` | Focus outgoing links, otherwise incoming links; try children when neither has indexed links |
+| Outgoing / Incoming | `Enter`, `Right` or `Space` | Follow the selected indexed link inside LazyLens and focus Pages |
+| Any list | `Left` / `Backspace` | Restore the previous drilled list/selection or followed-page context, when available |
+
+Moving the Structure highlight does not apply the filter until Enter. Right
+on Structure does not select it. Left invokes navigation history; use Shift+Tab
+to move focus to another pane.
+
+Parent pages use the parent-page icon (`[P+]` in ASCII, an open folder in Nerd
+mode); actual folders retain their folder icon. Enter on a parent page expands
+its indexed children; its source URL remains visible in Preview. There is no
+separate shortcut to open that parent externally. Jira issue-type icons remain
+visible, and Right can expand their indexed children.
+
+Unindexed/external relationship rows are displayed but disabled; their URLs
+cannot currently be opened from the relationship panes.
 
 ## Icons
 

@@ -1,5 +1,29 @@
 # lazylens Product Plan
 
+## Current Position — 0.4.7
+
+The released app supports Confluence Cloud, Jira Cloud and local folder sources.
+It stores metadata, snippets and extracted Atlassian links in SQLite, with local
+prefix search, project/source scoping, hierarchy navigation and relationship
+panes. Source refresh rescans the configured scope and skips unchanged items;
+it does not use a saved incremental cursor.
+
+The TUI has separate project/source shortcut rows, Structure on the left,
+Pages with Preview below in the centre, and Outgoing above Incoming on the
+right. Enter expands folders and non-Jira parent pages; leaf pages and Jira
+issues open externally. Following an indexed relationship changes the current
+page inside the TUI. See the [README](../README.md#tui-keys) for current keys.
+
+Project grouping and cross-source navigation from Phase 2 are already
+implemented through `[projects.KEY].sources`. SharePoint, graph views,
+intelligent tags, scheduled refresh and file download/cache remain proposals.
+The local adapter groups files by their first folder; it does not yet create a
+nested folder tree or extract Markdown links. PDF/Office text extraction is
+also not implemented.
+
+The phase scopes below describe the broader direction, including unfinished
+work. They are not a list of features available in the current release.
+
 ## Shape
 
 `lazylens` is a search-first, project-aware TUI for work knowledge.
@@ -12,7 +36,7 @@ It should help answer:
 - What is connected to it?
 - What changed recently in this project?
 
-## Phase 1: Personal Work Index
+## Phase 1: Personal Work Index — Implemented in Part
 
 Goal: a local, fast, source-aware TUI for finding work documents and pages.
 
@@ -25,7 +49,7 @@ Scope:
   - Jira via Atlassian API.
   - SharePoint via Microsoft Graph.
   - Local folder adapter for testing and non-cloud documents.
-- Incremental indexing by source item modified time.
+- Rescan configured sources and skip unchanged items by modified time and metadata.
 - Store metadata and useful snippets locally.
 - Open canonical item URL from the TUI.
 - Optional download/cache for files where the source supports it.
@@ -42,28 +66,27 @@ Core data:
 
 TUI:
 
-- Source row at top.
+- Separate Projects and Sources shortcut rows at the top.
 - Search-first main workflow.
 - Left pane for navigation views:
   - Source Structure: Confluence spaces/page trees, SharePoint sites/libraries/folders, local folders.
   - Intelligent Tags: generated categories based on title, metadata, path, and optionally preview text.
-  - Later: All, Recent, Stale, Owner, and Type views.
+  - All is available now; Recent, Stale, Owner and Type views remain proposed.
 - Main pane for ranked results, initially as a title list.
-- Persistent preview/details panel inside the right side of the layout.
+- Persistent preview/details panel below the main result list.
 - Preview panel updates as the highlighted result changes.
-- Preview panel shows title, source, modified date, owner, path/URL, and context snippet.
+- Preview panel currently shows title, modified date, URL and context snippet; richer metadata display remains an option.
 - Related-docs view:
   - First version can be a third vertical panel listing linked/related documents for the highlighted item.
-  - Split related documents into inbound links and outbound links when there is enough screen width.
-  - The panel should be keyboard navigable; `Enter` opens the related document URL.
+  - Current layout splits related documents into Outgoing above Incoming.
+  - The panel is keyboard navigable; `Enter` follows an indexed link inside the TUI. Unindexed/external rows remain disabled.
   - It may later become a horizontally expanding series of relationship panes, similar to column-based directory navigation, where moving through one list reveals the next level of related documents.
 - Search result rows should be backed by title, preview text, and metadata, even where the first TUI only renders the title.
-- `Enter`: open the canonical source URL in the browser.
-- `/`: search.
-- `r`: refresh.
-- `g`: open graph view.
-- `d`: download/cache if supported.
-- `i` or right-arrow: details.
+
+Current keys are maintained in the [README](../README.md#tui-keys).
+Graph, download/cache and richer details actions remain proposals with no
+reserved keys; `g`, `d` and `i` currently select sources, and Right expands
+children or follows relationships.
 
 Result model:
 
@@ -104,7 +127,7 @@ Phase 1 success:
 - Can show enough context to know whether a result is worth opening.
 - Can show related documents for the highlighted result when links are available.
 
-## Navigation Model
+## Navigation Model and Proposed Extensions
 
 The primary workflow is:
 
@@ -113,12 +136,12 @@ The primary workflow is:
 3. Navigation to a specific canonical source document.
 4. Navigation from that document to related documents.
 
-Related navigation should support both:
+The longer-term related navigation design includes both:
 
 - A TUI related-docs panel for fast keyboard-driven use.
 - A generated local browser graph for visual exploration.
 
-Relationship column view:
+Proposed relationship column view (not implemented):
 
 - Start from the current search/category results.
 - Selecting a document opens a relationship column to the right.
@@ -131,7 +154,7 @@ Relationship column view:
 - This should behave like a document-oriented column file manager: fast keyboard movement, clear context, and explicit link direction.
 - This is an advanced evolution of the simpler third-panel related-docs view, not required for the first link-tracking implementation.
 
-Graph view:
+Proposed graph view (not implemented):
 
 - Generate a local HTML graph from the SQLite index.
 - Use a client-side graph library such as D3 or Cytoscape.
@@ -141,7 +164,7 @@ Graph view:
 - Keep the graph local/private; do not require a hosted service.
 - Start with bounded neighbourhood graphs around the current item before attempting a whole-project graph.
 
-## Phase 2: Project Intelligence Layer
+## Phase 2: Project Intelligence Layer — Grouping Implemented
 
 Goal: organise work knowledge around projects/workstreams, regardless of source.
 
@@ -154,20 +177,22 @@ Scope:
 - Freshness and ownership signals.
 - Optional richer local cache.
 
-Example config:
+Current project configuration references separately configured sources:
 
 ```toml
 [projects.platform-modernisation]
 name = "Platform Modernisation"
-confluence_spaces = ["PLAT"]
-sharepoint_sites = ["Platform Modernisation"]
-sharepoint_paths = ["Shared Documents/Architecture", "Shared Documents/Delivery"]
+sources = ["platform-confluence", "platform-jira"]
 
 [projects.customer-portal]
 name = "Customer Portal"
-confluence_spaces = ["PORTAL"]
-sharepoint_sites = ["Customer Portal"]
+sources = ["portal-confluence", "portal-jira"]
 ```
+
+Each source key must have a matching `[sources.KEY]` entry. See the
+[README configuration example](../README.md#configuration) for those entries.
+SharePoint sources and filters for freshness, owner and document type remain
+planned; classification and richer local caching are also future work.
 
 Suggested taxonomy:
 
